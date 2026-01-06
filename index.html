@@ -1,0 +1,434 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+    <title>重機シミュレーター V8.1 HQ (iPad対応)</title>
+    <style>
+        /* iPadでのスクロールや選択を防止 */
+        body { margin: 0; padding: 0; background-color: #222; overflow: hidden; font-family: "Meiryo", sans-serif; user-select: none; -webkit-user-select: none; touch-action: none; }
+        #canvas-container { position: relative; width: 100vw; height: 100vh; display: flex; justify-content: center; align-items: center; background: #000; }
+        canvas { position: absolute; left: 0; top: 0; width: 100%; height: 100%; z-index: 1; }
+        
+        /* カメラ映像（iPadでは邪魔にならないよう左下に小さく） */
+        #input_video { 
+            position: absolute; bottom: 20px; left: 20px; width: 160px; 
+            border-radius: 8px; transform: scaleX(-1); 
+            border: 2px solid rgba(255,255,255,0.5); z-index: 100; opacity: 0.7;
+            /* iOS用動画属性のスタイル対応 */
+            object-fit: cover;
+        }
+
+        /* スタート画面（iOSのカメラ許可対策） */
+        #start-screen {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(0,0,0,0.85); z-index: 500;
+            display: flex; flex-direction: column; justify-content: center; align-items: center; color: white;
+            text-align: center;
+        }
+        #start-btn {
+            font-size: 24px; padding: 20px 60px; margin-top: 30px;
+            background: #FF6D00; color: white; border: none; border-radius: 50px;
+            cursor: pointer; font-weight: bold; box-shadow: 0 4px 15px rgba(255, 109, 0, 0.4);
+        }
+
+        #debug-panel {
+            position: absolute; bottom: 20px; right: 20px;
+            background: rgba(0,0,0,0.6); color: white;
+            padding: 10px; border-radius: 10px; width: 220px;
+            font-size: 14px; border: 1px solid #555; z-index: 100;
+        }
+        
+        #hand-text { font-size: 24px; font-weight: bold; text-align: center; margin: 5px 0; display: block; text-shadow: 0 2px 4px rgba(0,0,0,0.5); }
+        .status-goo { color: #FF4081; } .status-par { color: #00E676; }
+        
+        #hint-msg {
+            position: absolute; top: 15%; left: 50%; transform: translateX(-50%);
+            color: #FFEA00; font-size: 28px; font-weight: bold; 
+            text-shadow: 2px 2px 0 #000; pointer-events: none; z-index: 50;
+            display: none; background: rgba(0,0,0,0.6); padding: 10px 20px; border-radius: 30px;
+            border: 2px solid #FFEA00; white-space: nowrap;
+        }
+
+        #hud {
+            position: absolute; top: 20px; left: 20px;
+            color: white; font-size: 18px; z-index: 50;
+            background: rgba(0,0,0,0.5); padding: 8px 15px; border-radius: 8px;
+        }
+        
+        #guide-right {
+             position: absolute; top: 20px; right: 20px;
+             color: white; font-size: 12px; text-align: right; z-index: 50;
+             background: rgba(0,0,0,0.6); padding: 10px; border-radius: 8px;
+             line-height: 1.6;
+        }
+        .key { color: #FFD700; font-weight: bold; }
+
+        #result-screen {
+            display: none; position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(0,0,0,0.9); z-index: 300;
+            flex-direction: column; justify-content: center; align-items: center; color: white;
+        }
+        #result-time { font-size: 60px; font-weight: bold; color: #FFD700; margin: 20px 0; }
+        button.retry-btn { font-size: 20px; padding: 15px 40px; cursor: pointer; background: #2196F3; color: white; border: none; border-radius: 5px; }
+        
+        #loading { display: none; margin-top: 10px; color: #aaa; font-size: 14px;}
+    </style>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/pose/pose.js" crossorigin="anonymous"></script>
+</head>
+<body>
+
+<div id="start-screen">
+    <h1>重機シミュレーター V8.1</h1>
+    <p>iPadを横向きにして、カメラの使用を許可してください。<br>全身が映るように少し離れてください。</p>
+    <button id="start-btn" onclick="startSystem()">START (カメラ起動)</button>
+    <div id="loading">システム読込中...</div>
+</div>
+
+<div id="canvas-container">
+    <video id="input_video" playsinline webkit-playsinline muted autoplay></video>
+    <canvas id="output_canvas"></canvas>
+    
+    <div id="hint-msg">ヒント</div>
+
+    <div id="hud">
+        Time: <span id="timer">00:00</span><br>
+        Trucks: <span id="truck-count">0</span> / 3
+    </div>
+    
+    <div id="guide-right">
+        <div>顔左右 ➡ <span class="key">旋回</span></div>
+        <div>右手上下 ➡ <span class="key">アーム</span></div>
+        <div style="margin-top:5px; border-top:1px solid #555; padding-top:5px;">
+            左手上げ ➡ <span class="key">掴む</span><br>
+            左手下げ ➡ <span class="key">放す</span>
+        </div>
+    </div>
+
+    <div id="debug-panel">
+        <div style="font-size:12px; color:#aaa;">バケット操作 (左手)</div>
+        <span id="hand-text" class="status-par">OPEN</span>
+    </div>
+
+    <div id="result-screen">
+        <h2>MISSION COMPLETE</h2>
+        <div id="result-time">00:00</div>
+        <button class="retry-btn" onclick="resetGame()">もう一度挑戦</button>
+    </div>
+</div>
+
+<script>
+    const videoElement = document.getElementById('input_video');
+    const canvasElement = document.getElementById('output_canvas');
+    const canvasCtx = canvasElement.getContext('2d');
+    const startScreen = document.getElementById('start-screen');
+    const startBtn = document.getElementById('start-btn');
+    const loadingText = document.getElementById('loading');
+    
+    // UI Elements
+    const handText = document.getElementById('hand-text');
+    const hintMsg = document.getElementById('hint-msg');
+    const timerText = document.getElementById('timer');
+    const truckCountText = document.getElementById('truck-count');
+    const resultScreen = document.getElementById('result-screen');
+    const resultTimeText = document.getElementById('result-time');
+
+    const CONFIG = {
+        reach: 380, 
+        sensitivity: 350,
+        digZoneRot: -15,
+        digZoneLift: 0.5
+    };
+
+    let state = {
+        isPlaying: false, startTime: 0,
+        truckCount: 0, load: 0, 
+        rotation: 0, armLift: 0.5, 
+        isGoo: false, hasSoil: false, canDig: false,
+        truckX: 0, truckStatus: 'waiting', 
+        rawRot: 0, rawLift: 0.5
+    };
+
+    canvasElement.width = window.innerWidth;
+    canvasElement.height = window.innerHeight;
+
+    let pose;
+    let camera;
+
+    // iPad用: ボタンを押してからシステムを開始する
+    async function startSystem() {
+        startBtn.style.display = 'none';
+        loadingText.style.display = 'block';
+
+        pose = new Pose({locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/pose/${file}`});
+        pose.setOptions({
+            modelComplexity: 1, // iPadでは軽量化のため0か1推奨 (Proなら1でOK)
+            smoothLandmarks: true,
+            minDetectionConfidence: 0.5,
+            minTrackingConfidence: 0.5
+        });
+        pose.onResults(onResults);
+
+        // iPadカメラ設定
+        camera = new Camera(videoElement, {
+            onFrame: async () => { await pose.send({image: videoElement}); },
+            width: 640, height: 480, // 解像度を抑えて負荷軽減
+            facingMode: 'user' // フロントカメラ指定
+        });
+
+        await camera.start();
+        
+        // カメラが起動したらUIを消す
+        videoElement.onloadeddata = () => {
+            startScreen.style.display = 'none';
+            resetGame();
+        };
+    }
+
+    function resetGame() {
+        state.score = 0; state.truckCount = 0; state.load = 0;
+        state.hasSoil = false; state.truckStatus = 'waiting'; state.truckX = 0;
+        state.startTime = Date.now(); state.isPlaying = true;
+        resultScreen.style.display = 'none'; truckCountText.innerText = "0";
+    }
+
+    function onResults(results) {
+        canvasCtx.clearRect(0, 0, canvasElement.width, canvasElement.height);
+        drawSkyGround();
+
+        if (results.poseLandmarks) updateControl(results.poseLandmarks);
+        if (state.isPlaying) updateLogic();
+
+        drawSoil();
+        drawTruck();
+        drawExcavatorHQ(); 
+        if (state.isPlaying) updateTimer();
+    }
+
+    function updateControl(lm) {
+        // 1. 旋回 (顔)
+        const nose = lm[0];
+        const earsX = (lm[7].x + lm[8].x) / 2;
+        let yaw = (earsX - nose.x) * CONFIG.sensitivity;
+        state.rawRot += (yaw - state.rawRot) * 0.15;
+        state.rotation = Math.max(-95, Math.min(95, state.rawRot * 400));
+
+        // 2. アーム上下 (右手 Y:16)
+        let lift = (lm[16].y - 0.2) * 2.0; 
+        state.rawLift += (lift - state.rawLift) * 0.1;
+        state.armLift = Math.max(0, Math.min(1.2, state.rawLift));
+
+        // 3. バケット開閉 (左手 Y:15 vs 肩 Y:11)
+        const leftWrist = lm[15];
+        const leftShoulder = lm[11];
+        const triggerY = leftShoulder.y + 0.1; 
+        const isHandUp = leftWrist.y < triggerY;
+        state.isGoo = isHandUp; 
+
+        if (state.isGoo) {
+            handText.innerText = "CLOSE"; handText.className = "status-goo";
+        } else {
+            handText.innerText = "OPEN"; handText.className = "status-par";
+        }
+    }
+
+    function updateLogic() {
+        const isLeft = state.rotation < CONFIG.digZoneRot;
+        const isLow = state.armLift > CONFIG.digZoneLift; 
+        const isRight = state.rotation > 30;
+        const isHigh = state.armLift < 0.6;
+        
+        if (!state.hasSoil && state.truckStatus === 'waiting') {
+            if (!isLeft) { showHint("◀ 左へ旋回！"); state.canDig = false; }
+            else if (!isLow) { showHint("⬇ アーム下げ！"); state.canDig = false; }
+            else {
+                state.canDig = true;
+                if (!state.isGoo) showHint("✋ 掴め！(左手UP)");
+                else hideHint();
+            }
+        } else if (state.hasSoil) {
+            if (!isRight) showHint("右へ旋回！ ▶");
+            else if (!isHigh) showHint("⬆ アーム上げ！");
+            else if (state.isGoo) showHint("✊ 放せ！(左手DOWN)");
+            else hideHint();
+        } else {
+            hideHint();
+        }
+        
+        if (state.canDig && state.isGoo && !state.hasSoil) state.hasSoil = true;
+        if (isRight && state.truckStatus === 'waiting' && isHigh && !state.isGoo && state.hasSoil) {
+            state.hasSoil = false; state.load++;
+            if (state.load >= 3) state.truckStatus = 'leaving';
+        }
+
+        if (state.truckStatus === 'leaving') {
+            state.truckX += 15;
+            if (state.truckX > window.innerWidth * 0.6 + 400) { 
+                state.truckStatus = 'arriving'; state.truckX = -window.innerWidth * 0.6 - 400;
+                state.truckCount++; state.load = 0; truckCountText.innerText = state.truckCount;
+                if (state.truckCount >= 3) gameClear();
+            }
+        } else if (state.truckStatus === 'arriving') {
+            state.truckX += 20; if (state.truckX >= 0) { state.truckX = 0; state.truckStatus = 'waiting'; }
+        }
+    }
+
+    function showHint(msg) { hintMsg.innerText = msg; hintMsg.style.display = "block"; }
+    function hideHint() { hintMsg.style.display = "none"; }
+
+    function updateTimer() {
+        const now = Date.now(); const diff = now - state.startTime;
+        const min = Math.floor(diff / 60000); const sec = Math.floor((diff % 60000) / 1000); const ms = Math.floor((diff % 1000) / 10);
+        timerText.innerText = (min < 10 ? "0"+min : min) + ":" + (sec < 10 ? "0"+sec : sec) + "." + (ms < 10 ? "0"+ms : ms);
+    }
+    function gameClear() {
+        state.isPlaying = false; state.truckStatus = 'finished';
+        resultTimeText.innerText = timerText.innerText; resultScreen.style.display = 'flex';
+    }
+
+    // --- 描画ヘルパー ---
+    function createMetalGrad(ctx, x1, y1, x2, y2, baseColor, darkColor, lightColor) {
+        const grad = ctx.createLinearGradient(x1, y1, x2, y2);
+        grad.addColorStop(0, darkColor); grad.addColorStop(0.2, baseColor); grad.addColorStop(0.5, lightColor); grad.addColorStop(0.8, baseColor); grad.addColorStop(1, darkColor);
+        return grad;
+    }
+
+    // --- 描画関数 ---
+    function drawSkyGround() {
+        let grad = canvasCtx.createLinearGradient(0, 0, 0, canvasElement.height);
+        grad.addColorStop(0, "#5D8AA8"); grad.addColorStop(1, "#B0C4DE");
+        canvasCtx.fillStyle = grad; canvasCtx.fillRect(0, 0, canvasElement.width, canvasElement.height);
+        
+        let groundGrad = canvasCtx.createLinearGradient(0, canvasElement.height * 0.75, 0, canvasElement.height);
+        groundGrad.addColorStop(0, "#5D4037"); groundGrad.addColorStop(1, "#3E2723");
+        canvasCtx.fillStyle = groundGrad; canvasCtx.fillRect(0, canvasElement.height * 0.75, canvasElement.width, canvasElement.height * 0.25);
+    }
+
+    function drawSoil() {
+        const cx = canvasElement.width / 2; const cy = canvasElement.height * 0.75; const x = cx - CONFIG.reach;
+        if (state.canDig) {
+            canvasCtx.save(); canvasCtx.shadowColor = "#FFD700"; canvasCtx.shadowBlur = 40;
+            canvasCtx.fillStyle = "rgba(255, 215, 0, 0.3)"; canvasCtx.beginPath(); canvasCtx.arc(x, cy + 20, 90, Math.PI, 0); canvasCtx.fill(); canvasCtx.restore();
+        }
+        const soilGrad = canvasCtx.createRadialGradient(x, cy+50, 10, x, cy+50, 100);
+        soilGrad.addColorStop(0, "#795548"); soilGrad.addColorStop(1, "#3E2723");
+        canvasCtx.fillStyle = soilGrad;
+        canvasCtx.beginPath(); canvasCtx.arc(x, cy + 20, 80, Math.PI, 0); canvasCtx.arc(x - 40, cy + 50, 60, Math.PI, 0); canvasCtx.arc(x + 50, cy + 50, 50, Math.PI, 0); canvasCtx.fill();
+    }
+
+    function drawTruck() {
+        const cx = canvasElement.width / 2; const cy = canvasElement.height * 0.75; const tx = cx + CONFIG.reach + state.truckX; const ty = cy;
+        
+        canvasCtx.fillStyle = "rgba(0,0,0,0.4)";
+        canvasCtx.beginPath(); canvasCtx.ellipse(tx + 40, ty + 25, 140, 30, 0, 0, Math.PI*2); canvasCtx.fill();
+
+        const drawRealisticWheel = (wx) => { 
+            let tireGrad = canvasCtx.createRadialGradient(wx, ty + 10, 15, wx, ty + 10, 28);
+            tireGrad.addColorStop(0, "#333"); tireGrad.addColorStop(1, "#111");
+            canvasCtx.fillStyle = tireGrad; canvasCtx.beginPath(); canvasCtx.arc(wx, ty + 10, 28, 0, Math.PI*2); canvasCtx.fill();
+            let wheelGrad = canvasCtx.createRadialGradient(wx, ty + 10, 5, wx, ty + 10, 15);
+            wheelGrad.addColorStop(0, "#DDD"); wheelGrad.addColorStop(1, "#777");
+            canvasCtx.fillStyle = wheelGrad; canvasCtx.beginPath(); canvasCtx.arc(wx, ty + 10, 15, 0, Math.PI*2); canvasCtx.fill();
+        };
+        
+        canvasCtx.fillStyle = "#424242"; canvasCtx.fillRect(tx - 80, ty - 10, 220, 20); 
+        
+        const bedColor = "#2E7D32"; const bedDark = "#1B5E20"; const bedLight = "#4CAF50";
+        let bedGrad = createMetalGrad(canvasCtx, tx-70, ty-70, tx+90, ty-10, bedColor, bedDark, bedLight);
+        canvasCtx.fillStyle = bedGrad;
+        canvasCtx.beginPath(); canvasCtx.moveTo(tx - 80, ty - 70); canvasCtx.lineTo(tx + 90, ty - 70); canvasCtx.lineTo(tx + 80, ty - 10); canvasCtx.lineTo(tx - 70, ty - 10); canvasCtx.closePath(); canvasCtx.fill();
+        canvasCtx.fillStyle = bedDark;
+        for(let i=0; i<=4; i++) { canvasCtx.fillRect(tx - 75 + i*40, ty - 70, 8, 60); }
+        canvasCtx.strokeStyle = bedLight; canvasCtx.lineWidth = 2; canvasCtx.beginPath(); canvasCtx.moveTo(tx-80, ty-70); canvasCtx.lineTo(tx+90, ty-70); canvasCtx.stroke();
+
+        const cabColor = "#4CAF50"; const cabDark = "#388E3C"; const cabLight = "#81C784";
+        let cabGrad = createMetalGrad(canvasCtx, tx+100, ty-80, tx+160, ty-10, cabColor, cabDark, cabLight);
+        canvasCtx.fillStyle = cabGrad;
+        canvasCtx.beginPath(); canvasCtx.moveTo(tx + 100, ty - 10); canvasCtx.lineTo(tx + 100, ty - 80); canvasCtx.lineTo(tx + 140, ty - 80); canvasCtx.lineTo(tx + 165, ty - 45); canvasCtx.lineTo(tx + 165, ty - 10); canvasCtx.closePath(); canvasCtx.fill();
+        let glassGrad = canvasCtx.createLinearGradient(tx + 130, ty - 80, tx + 160, ty - 40);
+        glassGrad.addColorStop(0, "#81D4FA"); glassGrad.addColorStop(0.5, "#E1F5FE"); glassGrad.addColorStop(1, "#4FC3F7");
+        canvasCtx.fillStyle = glassGrad; canvasCtx.beginPath(); canvasCtx.moveTo(tx + 105, ty - 75); canvasCtx.lineTo(tx + 135, ty - 75); canvasCtx.lineTo(tx + 158, ty - 45); canvasCtx.lineTo(tx + 105, ty - 45); canvasCtx.closePath(); canvasCtx.fill();
+
+        drawRealisticWheel(tx - 45); drawRealisticWheel(tx + 30); drawRealisticWheel(tx + 135);
+
+        if (state.load > 0) { 
+            const soilGrad = canvasCtx.createRadialGradient(tx, ty-70, 10, tx, ty-70, 50); soilGrad.addColorStop(0, "#795548"); soilGrad.addColorStop(1, "#3E2723");
+            canvasCtx.fillStyle = soilGrad; for(let i=0; i<state.load; i++) { canvasCtx.beginPath(); canvasCtx.arc(tx + (i*50) - 30, ty - 65, 32, Math.PI, 0); canvasCtx.fill(); } 
+        }
+    }
+
+    function drawExcavatorHQ() {
+        const cx = canvasElement.width / 2; const cy = canvasElement.height * 0.75;
+        canvasCtx.save(); canvasCtx.translate(cx, cy);
+        
+        const rotRad = state.rotation * Math.PI / 180; const scaleX = Math.sin(rotRad); const absScale = Math.abs(scaleX);
+        const bodyBaseColor = "#FF8F00"; const bodyDarkColor = "#E65100"; const bodyLightColor = "#FFB300";
+
+        canvasCtx.fillStyle = "rgba(0,0,0,0.4)";
+        canvasCtx.beginPath(); canvasCtx.ellipse(0, 10, 80, 25, 0, 0, Math.PI*2); canvasCtx.fill();
+
+        canvasCtx.fillStyle = "#37474F"; canvasCtx.beginPath(); canvasCtx.roundRect(-65, -15, 130, 35, 10); canvasCtx.fill();
+        canvasCtx.strokeStyle = "#263238"; canvasCtx.lineWidth = 3; for(let i=-60; i<60; i+=10) { canvasCtx.beginPath(); canvasCtx.moveTo(i, -15); canvasCtx.lineTo(i, 20); canvasCtx.stroke(); }
+        canvasCtx.fillStyle = "#546E7A"; [-45, -15, 15, 45].forEach(wx => { canvasCtx.beginPath(); canvasCtx.arc(wx, 5, 8, 0, Math.PI*2); canvasCtx.fill(); canvasCtx.fillStyle = "#263238"; canvasCtx.beginPath(); canvasCtx.arc(wx, 5, 3, 0, Math.PI*2); canvasCtx.fill(); canvasCtx.fillStyle = "#546E7A";});
+
+        const bodyWidth = 110 * (0.5 + absScale * 0.5); 
+        let bodyGrad = createMetalGrad(canvasCtx, -bodyWidth/2, -100, bodyWidth/2, -20, bodyBaseColor, bodyDarkColor, bodyLightColor);
+        canvasCtx.fillStyle = bodyGrad;
+        canvasCtx.beginPath(); canvasCtx.moveTo(-bodyWidth/2, -20); canvasCtx.lineTo(-bodyWidth/2, -90); canvasCtx.quadraticCurveTo(-bodyWidth/2 + 10, -105, 0, -105); canvasCtx.lineTo(bodyWidth/2 - 10, -105); canvasCtx.quadraticCurveTo(bodyWidth/2, -105, bodyWidth/2, -90); canvasCtx.lineTo(bodyWidth/2, -20); canvasCtx.closePath(); canvasCtx.fill();
+        
+        const cabGrad = createMetalGrad(canvasCtx, -bodyWidth/2+10, -95, 0, -45, "#455A64", "#263238", "#90A4AE");
+        canvasCtx.fillStyle = cabGrad; canvasCtx.fillRect(-bodyWidth/2 + 10, -95, bodyWidth/2 - 10, 55);
+        let cabGlassGrad = canvasCtx.createLinearGradient(-bodyWidth/2+15, -90, 0, -50);
+        cabGlassGrad.addColorStop(0, "#B3E5FC"); cabGlassGrad.addColorStop(1, "#4FC3F7");
+        canvasCtx.fillStyle = cabGlassGrad; canvasCtx.fillRect(-bodyWidth/2 + 15, -90, bodyWidth/2 - 20, 30);
+        
+        const liftY = state.armLift * 60; const boomBaseX = 0; const boomBaseY = -70; 
+        const boomTipX = 220 * scaleX; const boomTipY = -160 + liftY; 
+        const armTipX = boomTipX + (150 * scaleX * 0.8); const armTipY = boomTipY + 110 + (state.armLift * 40);
+
+        const drawCylinder = (x1, y1, x2, y2, width, colorBase, colorDark, colorLight) => {
+            canvasCtx.lineWidth = width; canvasCtx.lineCap = "round";
+            const grad = canvasCtx.createLinearGradient(x1, y1, x2, y2);
+            grad.addColorStop(0, colorDark); grad.addColorStop(0.5, colorBase); grad.addColorStop(1, colorLight);
+            canvasCtx.strokeStyle = grad; canvasCtx.beginPath(); canvasCtx.moveTo(x1, y1); canvasCtx.lineTo(x2, y2); canvasCtx.stroke();
+            canvasCtx.lineWidth = width * 0.2; canvasCtx.strokeStyle = "rgba(255,255,255,0.4)";
+            canvasCtx.beginPath(); canvasCtx.moveTo(x1, y1-width*0.3); canvasCtx.lineTo(x2, y2-width*0.3); canvasCtx.stroke();
+        };
+        const drawJoint = (x, y, size) => {
+            canvasCtx.fillStyle = "#37474F"; canvasCtx.beginPath(); canvasCtx.arc(x, y, size, 0, Math.PI*2); canvasCtx.fill();
+            canvasCtx.fillStyle = "#B0BEC5"; canvasCtx.beginPath(); canvasCtx.arc(x, y, size*0.5, 0, Math.PI*2); canvasCtx.fill();
+        }
+
+        drawCylinder(boomBaseX, boomBaseY - 30, boomBaseX + (boomTipX - boomBaseX)*0.4, boomBaseY + (boomTipY - boomBaseY)*0.4 - 15, 14, "#90A4AE", "#607D8B", "#CFD8DC"); 
+        drawCylinder(boomBaseX + (boomTipX - boomBaseX)*0.4, boomBaseY + (boomTipY - boomBaseY)*0.4 - 15, boomTipX, boomTipY - 25, 8, "#ECEFF1", "#B0BEC5", "#FFFFFF"); 
+
+        drawCylinder(boomBaseX, boomBaseY, boomTipX, boomTipY, 28, bodyBaseColor, bodyDarkColor, bodyLightColor);
+        drawJoint(boomTipX, boomTipY, 14);
+
+        drawCylinder(boomTipX - (boomTipX*0.1), boomTipY - 35, armTipX, armTipY - 20, 10, "#90A4AE", "#607D8B", "#CFD8DC");
+        drawCylinder(boomTipX, boomTipY, armTipX, armTipY, 22, bodyBaseColor, bodyDarkColor, bodyLightColor);
+        drawJoint(armTipX, armTipY, 12);
+
+        canvasCtx.save(); canvasCtx.translate(armTipX, armTipY);
+        let bucketRot = state.isGoo ? 2.2 : -0.3; if (state.rotation < 0) bucketRot *= -1;
+        canvasCtx.scale(scaleX, 1); canvasCtx.rotate(bucketRot);
+        
+        let bucketGrad = canvasCtx.createLinearGradient(-20, 0, 40, 40);
+        bucketGrad.addColorStop(0, "#455A64"); bucketGrad.addColorStop(0.5, "#607D8B"); bucketGrad.addColorStop(1, "#37474F");
+        canvasCtx.fillStyle = bucketGrad;
+        canvasCtx.beginPath(); canvasCtx.moveTo(0, 0); canvasCtx.lineTo(-25, -15); canvasCtx.quadraticCurveTo(-40, 25, 15, 50); canvasCtx.lineTo(50, 30); canvasCtx.lineTo(25, 10); canvasCtx.lineTo(45, 5); canvasCtx.lineTo(0, 0); canvasCtx.closePath(); canvasCtx.fill();
+        canvasCtx.fillStyle = "#B0BEC5"; canvasCtx.beginPath(); canvasCtx.moveTo(50, 30); canvasCtx.lineTo(55, 35); canvasCtx.lineTo(48, 38); canvasCtx.fill();
+        
+        if (state.hasSoil) { 
+            let soilInBucketGrad = canvasCtx.createRadialGradient(15, 15, 5, 15, 15, 20);
+            soilInBucketGrad.addColorStop(0, "#795548"); soilInBucketGrad.addColorStop(1, "#3E2723");
+            canvasCtx.fillStyle = soilInBucketGrad; canvasCtx.beginPath(); canvasCtx.arc(15, 15, 18, 0, Math.PI*2); canvasCtx.fill(); 
+        }
+        canvasCtx.restore(); canvasCtx.restore();
+    }
+    window.addEventListener('resize', () => { canvasElement.width = window.innerWidth; canvasElement.height = window.innerHeight; });
+</script>
+</body>
+</html>
